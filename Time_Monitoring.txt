@@ -56,5 +56,5 @@ SearchController.semanticSearch(..) took 1203 ms
 
 SearchController.fastSearch(..) took 112 ms 
 
-SearchController.refinement(..) took 0 ms 
+SearchController.refinement(..) took 0 ms
 
