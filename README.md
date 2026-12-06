@@ -31,6 +31,7 @@
 - [Reproducing the setup](#-reproducing-the-setup)
 - [Configuration checklist](#-configuration-checklist)
 - [Future roadmap](#-future-roadmap)
+- [Other Services](#other-services)
 - [Research references](#-research-references)
 
 ## 🧩 The problem
@@ -720,6 +721,11 @@ These are future directions, not promises that the current build already support
 - **Benchmark tooling:** automate relevance evaluation, ablations, latency measurement, and regression checks.
 - **Operational hardening:** improve batching, caching, observability, error recovery, and index rebuild workflows.
 - **Richer content support:** investigate code blocks, attachments, and additional export formats without losing source metadata.
+
+## Other Services
+- [Entity Service](https://github.com/Ayush-Thakur-geek/NeuroIndexEntityService)
+- [Auth Service](https://github.com/Ayush-Thakur-geek/NeuroIndexAuthService)
+
 
 ## 📚 Research references
 
