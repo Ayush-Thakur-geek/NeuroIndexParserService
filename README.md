@@ -725,7 +725,7 @@ These are future directions, not promises that the current build already support
 ## Other Services
 - [Entity Service](https://github.com/Ayush-Thakur-geek/NeuroIndexEntityService)
 - [Auth Service](https://github.com/Ayush-Thakur-geek/NeuroIndexAuthService)
-- [Extension](https://github.com/Ayush-Thakur-geek/NeuroIndexExtension/blob/master/fetch_index_db.js)
+- [Extension](https://github.com/Ayush-Thakur-geek/NeuroIndexExtension)
 
 
 ## 📚 Research references
