@@ -58,3 +58,11 @@ SearchController.fastSearch(..) took 112 ms
 
 SearchController.refinement(..) took 0 ms
 
+SearchController.fastSearch(..) took 2474 ms 
+
+SearchController.refinement(..) took 6 ms 
+
+SearchController.fastSearch(..) took 139 ms 
+
+SearchController.fastSearch(..) took 2595 ms 
+

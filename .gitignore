@@ -7,6 +7,7 @@ build/
 
 debug.txt
 
+*claude-conversations*
 ### STS ###
 .apt_generated
 .classpath
