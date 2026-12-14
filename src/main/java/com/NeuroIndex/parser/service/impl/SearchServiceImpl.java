@@ -908,6 +908,8 @@ public class SearchServiceImpl implements SearchService {
                 )
                 .build();
 
+        searcherManager.maybeRefresh();
+
         IndexSearcher searcher = searcherManager.acquire();
 
         try {

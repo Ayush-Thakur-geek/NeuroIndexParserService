@@ -54,15 +54,27 @@ SearchController.refinement(..) took 0 ms
 
 SearchController.semanticSearch(..) took 1203 ms 
 
-SearchController.fastSearch(..) took 112 ms 
+SearchController.fastSearch(..) took 863 ms 
 
-SearchController.refinement(..) took 0 ms
+SearchController.refinement(..) took 0 ms 
 
-SearchController.fastSearch(..) took 2474 ms 
+SearchController.semanticSearch(..) took 18490 ms 
 
-SearchController.refinement(..) took 6 ms 
+SearchController.semanticSearch(..) took 198 ms
 
-SearchController.fastSearch(..) took 139 ms 
+SearchController.fastSearch(..) took 81 ms
 
-SearchController.fastSearch(..) took 2595 ms 
+SearchController.refinement(..) took 1 ms 
 
+
+2026-12-14T08:29:34.911708200Z | method=SearchController.semanticSearch(..) | query="langchain-nvidia-ai-endpoints" | userId=1 | searchId=null | duration_ms=5556.948 | scope=request | outcome=SUCCESS | httpStatus=200 | searchStatus=null
+2026-12-14T08:30:02.848641600Z | method=SearchController.fastSearch(..) | query="langchain-nvidia-ai-endpoints" | userId=1 | searchId=274e8bdd-3a36-41d4-9ab4-c789d1e9dc7c | duration_ms=402.410 | scope=request | outcome=SUCCESS | httpStatus=200 | searchStatus=RUNNING
+2026-12-14T08:30:50.110626100Z | method=SearchController.refinement(..) | query="langchain-nvidia-ai-endpoints" | userId=1 | searchId=274e8bdd-3a36-41d4-9ab4-c789d1e9dc7c | duration_ms=1.550 | scope=refinement_poll_request | outcome=SUCCESS | httpStatus=200 | searchStatus=COMPLETED
+2026-12-14T08:33:32.422300300Z | method=SearchController.semanticSearch(..) | query="what did we discussed about openrouter" | userId=1 | searchId=null | duration_ms=189.108 | scope=request | outcome=SUCCESS | httpStatus=200 | searchStatus=null
+2026-12-14T08:34:01.956966900Z | method=SearchController.fastSearch(..) | query="what did we discussed about openrouter" | userId=1 | searchId=49ff6147-8919-4ec0-81f3-d13fdd0d8551 | duration_ms=111.518 | scope=request | outcome=SUCCESS | httpStatus=200 | searchStatus=RUNNING
+2026-12-14T08:34:41.559299700Z | method=SearchController.refinement(..) | query="what did we discussed about openrouter" | userId=1 | searchId=49ff6147-8919-4ec0-81f3-d13fdd0d8551 | duration_ms=2.180 | scope=refinement_poll_request | outcome=SUCCESS | httpStatus=200 | searchStatus=COMPLETED
+2026-12-14T08:35:24.200885500Z | method=SearchController.semanticSearch(..) | query="openrouter" | userId=1 | searchId=null | duration_ms=140.501 | scope=request | outcome=SUCCESS | httpStatus=200 | searchStatus=null
+2026-12-14T08:35:44.052739200Z | method=SearchController.fastSearch(..) | query="openrouter" | userId=1 | searchId=423b522b-8a8a-4375-9fe2-826af8b3227d | duration_ms=11.833 | scope=request | outcome=SUCCESS | httpStatus=200 | searchStatus=COMPLETED
+2026-12-14T08:37:12.301793700Z | method=SearchController.semanticSearch(..) | query="novoda" | userId=1 | searchId=null | duration_ms=196.127 | scope=request | outcome=SUCCESS | httpStatus=200 | searchStatus=null
+2026-12-14T08:37:36.529007700Z | method=SearchController.fastSearch(..) | query="novoda" | userId=1 | searchId=8379032c-9b0e-43d5-9355-3662ebc3c094 | duration_ms=21.413 | scope=request | outcome=SUCCESS | httpStatus=200 | searchStatus=RUNNING
+2026-12-14T08:37:59.460580100Z | method=SearchController.refinement(..) | query="novoda" | userId=1 | searchId=8379032c-9b0e-43d5-9355-3662ebc3c094 | duration_ms=1.655 | scope=refinement_poll_request | outcome=SUCCESS | httpStatus=200 | searchStatus=COMPLETED
