@@ -50,6 +50,7 @@ dependencies {
     // Source: https://mvnrepository.com/artifact/redis.clients/jedis
     implementation("redis.clients:jedis:7.5.2")
     testImplementation 'org.springframework.boot:spring-boot-starter-test'
+    testRuntimeOnly 'com.h2database:h2'
 //	testImplementation 'org.springframework.boot:spring-boot-starter-webmvc-test'
 	testCompileOnly 'org.projectlombok:lombok'
 	testRuntimeOnly 'org.junit.platform:junit-platform-launcher'

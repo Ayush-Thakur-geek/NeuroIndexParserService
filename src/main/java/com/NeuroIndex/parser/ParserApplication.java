@@ -8,7 +8,7 @@ import org.springframework.data.jpa.repository.config.EnableJpaRepositories;
 
 @SpringBootApplication
 @EnableJpaAuditing
-@EntityScan("com.NeuroIndex.entity.models")
+@EntityScan({"com.NeuroIndex.entity.models", "com.NeuroIndex.parser.persistence"})
 @EnableJpaRepositories(basePackages = {"com.NeuroIndex.parser.repositories", "com.NeuroIndex.auth.repositories"})
 public class ParserApplication {
 

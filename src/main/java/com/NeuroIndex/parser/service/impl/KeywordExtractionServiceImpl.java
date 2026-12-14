@@ -257,6 +257,11 @@ public class KeywordExtractionServiceImpl implements KeyWordExtractionService {
 // Public API
 // ---------------------------------------------------------------------------
 
+    private void recordEmptyGraphContribution(LuceneKeywordExtractDTO dto) {
+        graphFormationService.initialPreparations(dto.getUserId(), dto.getGraphRunId(),
+                dto.getSemanticFragmentId(), Set.of(), Set.of());
+    }
+
     @Override
     public void extractingKeyWords(List<LuceneKeywordExtractDTO> batch) {
         if (batch == null || batch.isEmpty()) return;
@@ -283,16 +288,18 @@ public class KeywordExtractionServiceImpl implements KeyWordExtractionService {
             for (LuceneKeywordExtractDTO dto : batch) {
                 try {                                                 // per-item isolation
                     Integer docId = fragmentToDocIdMap.get(dto.getSemanticFragmentId());
-                    if (docId == null || dto.getEmbeddings() == null) continue;
+                    if (docId == null || dto.getEmbeddings() == null) {
+                        throw new IllegalStateException("Missing indexed fragment or embedding: " + dto.getSemanticFragmentId());
+                    }
 
                     Terms terms = termVectors.get(docId, "body");
-                    if (terms == null) continue;
+                    if (terms == null) { recordEmptyGraphContribution(dto); continue; }
 
                     int docLength = (int) terms.getSumTotalTermFreq();   // no refetch
 
                     List<KeywordCandidate> candidates =
                             scoreCandidates(reader, terms, totalDocs, docLength, avgDocLength);
-                    if (candidates.isEmpty()) continue;
+                    if (candidates.isEmpty()) { recordEmptyGraphContribution(dto); continue; }
 
                     // Normalize ONCE — this form is now the only key used anywhere.
                     Set<String> selectedKeywords = selectByScoreDistribution(candidates).stream()
@@ -301,7 +308,7 @@ public class KeywordExtractionServiceImpl implements KeyWordExtractionService {
                             .filter(k -> !k.isBlank())
                             .filter(k -> !STOPWORDS.contains(k))
                             .collect(Collectors.toSet());
-                    if (selectedKeywords.isEmpty()) continue;
+                    if (selectedKeywords.isEmpty()) { recordEmptyGraphContribution(dto); continue; }
 
                     Long userId = dto.getUserId();
                     accumulateEmbeddings(userId, selectedKeywords, dto.getEmbeddings());
@@ -316,6 +323,7 @@ public class KeywordExtractionServiceImpl implements KeyWordExtractionService {
 
                     graphFormationService.initialPreparations(
                             userId,
+                            dto.getGraphRunId(),
                             dto.getSemanticFragmentId(),
                             normalizedPhrases,
                             selectedKeywords
@@ -344,6 +352,7 @@ public class KeywordExtractionServiceImpl implements KeyWordExtractionService {
                     }
                 } catch (Exception perItem) {
                     log.error("Failed fragment {}", dto.getSemanticFragmentId(), perItem);
+                    throw new IllegalStateException("Keyword extraction run is incomplete", perItem);
                 }
             }
 

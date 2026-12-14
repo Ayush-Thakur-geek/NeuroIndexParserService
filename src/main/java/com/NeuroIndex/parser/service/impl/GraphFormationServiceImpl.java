@@ -5,6 +5,14 @@ import com.NeuroIndex.entity.models.SemanticFragment;
 import com.NeuroIndex.entity.models.SemanticFragmentNode;
 import com.NeuroIndex.entity.models.SemanticNode;
 import com.NeuroIndex.parser.dtos.PhraseToNodeDTO;
+import com.NeuroIndex.parser.eventRecords.GraphCountsAppliedEvent;
+import com.NeuroIndex.parser.helperClasses.GraphRunCounterStore;
+import com.NeuroIndex.parser.persistence.GraphCountRun;
+import com.NeuroIndex.parser.persistence.GraphCountedFragment;
+import com.NeuroIndex.parser.repositories.GraphCountRunRepo;
+import com.NeuroIndex.parser.repositories.GraphCountedFragmentRepo;
+import com.NeuroIndex.parser.repositories.UserRepo;
+import org.springframework.context.ApplicationEventPublisher;
 import com.NeuroIndex.parser.repositories.SemanticEdgeRepo;
 import com.NeuroIndex.parser.repositories.SemanticFragmentNodeRepo;
 import com.NeuroIndex.parser.repositories.SemanticFragmentRepo;
@@ -38,14 +46,14 @@ public class GraphFormationServiceImpl implements GraphFormationService {
     private static final String NODE_LABELS_KEY =
             "graph:node:labels:";
 
-    private static final String DIRECT_EDGE_COUNTS_KEY =
-            "graph:direct:counts:";
 
     private static final String PHRASES_TO_KEYWORDS_KEY =
             "phrasesToKeywords:user:";
 
     private static final String WORD_TO_PHRASE =
             "wordsToPhrases:user:";
+
+
 
     private final UnifiedJedis jedis;
     private final SemanticFragmentRepo semanticFragmentRepo;
@@ -54,19 +62,24 @@ public class GraphFormationServiceImpl implements GraphFormationService {
     private final SemanticEdgeRepo semanticEdgeRepo;
     private final ObjectMapper objectMapper;
     private final HashingSHA256Service hashingService;
+    private final GraphRunCounterStore runCounters;
+    private final GraphCountRunRepo runs;
+    private final GraphCountedFragmentRepo countedFragments;
+    private final UserRepo users;
+    private final ApplicationEventPublisher eventPublisher;
 
     @Override
     public void initialPreparations(
             Long userId,
+            UUID runId,
             Long semanticFragmentId,
             Set<PhraseToNodeDTO> phraseDtos,
             Set<String> keywords
     ) {
         if (userId == null
                 || semanticFragmentId == null
-                || phraseDtos == null
-                || phraseDtos.isEmpty()) {
-            return;
+                || phraseDtos == null) {
+            throw new IllegalArgumentException("Fragment contribution requires user, fragment and phrases");
         }
 
         /*
@@ -91,6 +104,7 @@ public class GraphFormationServiceImpl implements GraphFormationService {
                 new ArrayList<>(phrasesByHash.values());
 
         if (phrases.isEmpty()) {
+            runCounters.record(userId, runId, semanticFragmentId, List.of());
             return;
         }
 
@@ -100,8 +114,6 @@ public class GraphFormationServiceImpl implements GraphFormationService {
         String labelsKey =
                 nodeLabelsKey(userId);
 
-        String directCountsKey =
-                directEdgeCountsKey(userId);
 
         /*
          * Record:
@@ -122,33 +134,7 @@ public class GraphFormationServiceImpl implements GraphFormationService {
             );
         }
 
-        /*
-         * Every unique phrase pair inside the fragment is directly related.
-         *
-         * A-B and B-A are represented by the same canonical pair.
-         */
-        for (int i = 0; i < phrases.size(); i++) {
-            for (int j = i + 1; j < phrases.size(); j++) {
-                String firstHash =
-                        phrases.get(i).getHash();
-
-                String secondHash =
-                        phrases.get(j).getHash();
-
-                if (firstHash.equals(secondHash)) {
-                    continue;
-                }
-
-                String pair =
-                        canonicalPair(firstHash, secondHash);
-
-                jedis.hincrBy(
-                        directCountsKey,
-                        pair,
-                        1L
-                );
-            }
-        }
+        runCounters.record(userId, runId, semanticFragmentId, phrases);
 
         /*
          * Phrase-keyword associations are intentionally not created here.
@@ -161,103 +147,70 @@ public class GraphFormationServiceImpl implements GraphFormationService {
     }
 
     @Override
-    @Transactional
-    public void initiateGraphFormation(
-            Long userId
-    ) throws JsonProcessingException {
-
-        if (userId == null) {
-            throw new IllegalArgumentException(
-                    "User ID is required for graph formation"
-            );
+    @Transactional(rollbackFor = Exception.class)
+    public void initiateGraphFormation(Long userId) throws JsonProcessingException {
+        // Serializes all graph/node/count changes for this user across workers
+        // and application instances. Different users can still run concurrently.
+        users.lockForGraphUpdate(userId).orElseThrow(() -> new IllegalArgumentException("Unknown user"));
+        for (GraphCountRun run : runs.findByUserIdAndStateOrderByCreatedAtAsc(userId, GraphCountRun.State.READY)) {
+            applyRun(userId, run);
         }
+    }
 
-        log.info(
-                "Started graph formation for userId={}",
-                userId
-        );
-
-        List<SemanticFragment> fragments =
-                semanticFragmentRepo.findAllByUserId(
-                        userId
-                );
-
-        if (fragments == null || fragments.isEmpty()) {
-            log.info(
-                    "No semantic fragments found for userId={}",
-                    userId
-            );
-            return;
+    private void applyRun(Long userId, GraphCountRun run) throws JsonProcessingException {
+        Map<Long, List<PhraseToNodeDTO>> snapshot = objectMapper.readValue(
+                run.getFragmentsJson(), new TypeReference<Map<Long, List<PhraseToNodeDTO>>>() {});
+        List<Long> fragmentIds = new ArrayList<>(snapshot.keySet());
+        Set<Long> alreadyCounted = countedFragments.findAllById(fragmentIds).stream()
+                .map(GraphCountedFragment::getFragmentId).collect(Collectors.toSet());
+        // Existing mappings also protect fragments processed before the run ledger
+        // was introduced. Historical totals are preserved, not incremented again.
+        if (!fragmentIds.isEmpty()) {
+            semanticFragmentNodeRepo.findAllByFragment_IdIn(fragmentIds).forEach(
+                    mapping -> alreadyCounted.add(mapping.getFragment().getId()));
         }
-
-        Map<String, String> directCounts =
-                jedis.hgetAll(
-                        directEdgeCountsKey(userId)
-                );
-
-        GraphFormationReport directReport =
-                directEdgeFormation(
-                        userId,
-                        fragments,
-                        directCounts
-                );
-
-        log.info(
-                "Completed direct graph formation for userId={}. "
-                        + "nodes={}, fragmentMappings={}, directEdges={}",
-                userId,
-                directReport.nodesProcessed(),
-                directReport.fragmentMappingsCreated(),
-                directReport.edgesProcessed()
-        );
-
-        Map<String, String> labelsByHash =
-                jedis.hgetAll(
-                        nodeLabelsKey(userId)
-                );
-
-        String phraseKeywordsKey = phrasesToKeywordsKey(userId);
-
-        Map<String, Set<String>> keywordsByPhrase =
-                deserializeStringSetMap(
-                        phraseKeywordsKey,
-                        jedis.hgetAll(phraseKeywordsKey)
-                );
-
-        String keywordPhrasesKey = wordToPhrasesKey(userId);
-
-        Map<String, Set<String>> phrasesByKeyword =
-                deserializeStringSetMap(
-                        keywordPhrasesKey,
-                        jedis.hgetAll(keywordPhrasesKey)
-                );
-
-        GraphFormationReport indirectReport =
-                indirectEdgeFormation(
-                        userId,
-                        fragments,
-                        phrasesByKeyword,
-                        keywordsByPhrase,
-                        labelsByHash
-                );
-
-        log.info(
-                "Completed indirect graph formation for userId={}. "
-                        + "nodes={}, indirectEdges={}",
-                userId,
-                indirectReport.nodesProcessed(),
-                indirectReport.edgesProcessed()
-        );
-
-        log.info(
-                "Completed complete graph formation for userId={}, fragments={}",
-                userId,
-                fragments.size()
-        );
+        Map<Long, List<PhraseToNodeDTO>> fresh = snapshot.entrySet().stream()
+                .filter(entry -> !alreadyCounted.contains(entry.getKey()))
+                .collect(Collectors.toMap(Map.Entry::getKey, Map.Entry::getValue));
+        if (!fresh.isEmpty()) {
+            List<SemanticFragment> fragments = semanticFragmentRepo.findAllByUserId(userId).stream()
+                    .filter(fragment -> fresh.containsKey(fragment.getId())).toList();
+            if (fragments.size() != fresh.size()) {
+                throw new IllegalStateException("Graph count run references missing or foreign fragments");
+            }
+            // Compute the effective delta from the durable per-fragment evidence.
+            // A fragment appearing in two runs is counted only by the first commit.
+            Map<String, String> directCounts = new HashMap<>();
+            for (var phrases : fresh.values()) {
+                List<String> hashes = phrases.stream().map(PhraseToNodeDTO::getHash).distinct().sorted().toList();
+                for (int i = 0; i < hashes.size(); i++) {
+                    for (int j = i + 1; j < hashes.size(); j++) {
+                        directCounts.merge(canonicalPair(hashes.get(i), hashes.get(j)), "1",
+                                (first, second) -> Long.toString(Math.addExact(Long.parseLong(first), Long.parseLong(second))));
+                    }
+                }
+            }
+            directEdgeFormation(userId, fragments, directCounts, fresh);
+            String phraseKeywordsKey = phrasesToKeywordsKey(userId);
+            String keywordPhrasesKey = wordToPhrasesKey(userId);
+            indirectEdgeFormation(userId, fragments,
+                    deserializeStringSetMap(keywordPhrasesKey, jedis.hgetAll(keywordPhrasesKey)),
+                    deserializeStringSetMap(phraseKeywordsKey, jedis.hgetAll(phraseKeywordsKey)),
+                    jedis.hgetAll(nodeLabelsKey(userId)));
+        }
+        countedFragments.saveAll(fragmentIds.stream()
+                .map(id -> new GraphCountedFragment(id, userId)).toList());
+        run.setState(GraphCountRun.State.APPLIED);
+        run.setCleanupPending(true);
+        runs.save(run);
+        // Both the deltas and the APPLIED marker commit before this listener runs.
+        eventPublisher.publishEvent(new GraphCountsAppliedEvent(userId, run.getId()));
+        log.info("Applied graph count run {} for user={}, newFragments={}", run.getId(), userId, fresh.size());
     }
 
     private GraphFormationReport directEdgeFormation(
-            Long userId, List<SemanticFragment> fragments, Map<String, String> directCounts
+            Long userId, List<SemanticFragment> fragments, Map<String, String> directCounts,
+            Map<Long, List<PhraseToNodeDTO>> snapshot
     ) throws JsonProcessingException {
 
         if (fragments == null || fragments.isEmpty()) {
@@ -332,8 +285,8 @@ public class GraphFormationServiceImpl implements GraphFormationService {
                             fragment.getId()
                     );
 
-            Set<String> phraseHashes =
-                    jedis.smembers(fragmentKey);
+            Set<String> phraseHashes = snapshot.get(fragment.getId()).stream()
+                    .map(PhraseToNodeDTO::getHash).collect(Collectors.toSet());
 
             if (phraseHashes == null || phraseHashes.isEmpty()) {
                 continue;
@@ -348,11 +301,9 @@ public class GraphFormationServiceImpl implements GraphFormationService {
                         nodesByHash.get(phraseHash);
 
                 if (node == null) {
-                    String label =
-                            jedis.hget(
-                                    labelsKey,
-                                    phraseHash
-                            );
+                    String label = snapshot.get(fragment.getId()).stream()
+                            .filter(phrase -> phraseHash.equals(phrase.getHash()))
+                            .map(PhraseToNodeDTO::getNounPhrase).findFirst().orElse(null);
 
                     if (label == null || label.isBlank()) {
                         log.warn(
@@ -688,7 +639,6 @@ public class GraphFormationServiceImpl implements GraphFormationService {
                 SemanticNode targetNode =
                         nodesByLabel.get(pair.second());
 
-                log.info("forming indirect edge between {} and {}", sourceNode.getId(), targetNode.getId());
 
                 if (sourceNode == null || targetNode == null) {
                     log.warn(
@@ -962,10 +912,11 @@ public class GraphFormationServiceImpl implements GraphFormationService {
             newEdges.add(edge);
         }
 
-        edge.setCooccurrenceCount(cooccurrenceCount);
+        edge.setCooccurrenceCount(Math.addExact(cooccurrenceCount, edge.getCooccurrenceCount()));
         edge.setNpmi(null);
         edge.setFusedWeight(null);
         edge.setWeightsEpoch(null);
+
     }
 
     public float[] getPhraseCentroid(Long userId, String phrase) throws JsonProcessingException {
@@ -1061,11 +1012,6 @@ public class GraphFormationServiceImpl implements GraphFormationService {
         return NODE_LABELS_KEY + userId;
     }
 
-    private String directEdgeCountsKey(
-            Long userId
-    ) {
-        return DIRECT_EDGE_COUNTS_KEY + userId;
-    }
 
     private String phrasesToKeywordsKey(
             Long userId
@@ -1078,6 +1024,7 @@ public class GraphFormationServiceImpl implements GraphFormationService {
     ) {
         return WORD_TO_PHRASE + userId;
     }
+
 
     private record GraphFormationReport(
             int nodesProcessed,

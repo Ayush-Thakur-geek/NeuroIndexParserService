@@ -53,6 +53,7 @@ public class ClaudeIngestionServiceImpl implements ClaudeIngestionService {
     private final SemanticFragmentRepo semanticFragmentRepo;
     private final EntityManager entityManager;
     private final JdbcTemplate jdbcTemplate;
+    private final GraphCountRunService graphCountRuns;
 
     private static final int KEYWORD_EXTRACTION_BATCH_SIZE = 100;
 
@@ -64,7 +65,8 @@ public class ClaudeIngestionServiceImpl implements ClaudeIngestionService {
                                KeyWordExtractionService keywordExtractionService,
                                ApplicationEventPublisher eventPublisher,
                                @Qualifier("keywordExtractionExecutor")
-                               Executor keywordExtractionExecutor, SemanticFragmentRepo semanticFragmentRepo, EntityManager entityManager, JdbcTemplate jdbcTemplate) {
+                               Executor keywordExtractionExecutor, SemanticFragmentRepo semanticFragmentRepo, EntityManager entityManager, JdbcTemplate jdbcTemplate,
+                               GraphCountRunService graphCountRuns) {
         this.conversationRepo = conversationRepo;
         this.messageRepo = messageRepo;
         this.affiliatedEmailRepo = affiliatedEmailRepo;
@@ -76,6 +78,7 @@ public class ClaudeIngestionServiceImpl implements ClaudeIngestionService {
         this.semanticFragmentRepo = semanticFragmentRepo;
         this.entityManager = entityManager;
         this.jdbcTemplate = jdbcTemplate;
+        this.graphCountRuns = graphCountRuns;
     }
 
     @Transactional
@@ -251,6 +254,9 @@ public class ClaudeIngestionServiceImpl implements ClaudeIngestionService {
         }
 
         List<CompletableFuture<Void>> tasks = new ArrayList<>();
+        UUID graphRunId = graphCountRuns.begin(user.getId(), extractionItems.stream()
+                .map(LuceneKeywordExtractDTO::getSemanticFragmentId).toList());
+        extractionItems.forEach(item -> item.setGraphRunId(graphRunId));
 
         for (int start = 0;
              start < extractionItems.size();
@@ -276,9 +282,14 @@ public class ClaudeIngestionServiceImpl implements ClaudeIngestionService {
             tasks.add(task);
         }
 
-        return CompletableFuture.allOf(
-                tasks.toArray(CompletableFuture[]::new)
-        );
+        return CompletableFuture.allOf(tasks.toArray(CompletableFuture[]::new))
+                .thenRun(() -> {
+                    try {
+                        graphCountRuns.seal(user.getId(), graphRunId);
+                    } catch (JsonProcessingException e) {
+                        throw new java.util.concurrent.CompletionException(e);
+                    }
+                });
     }
 
     private List<LuceneKeywordExtractDTO> buildKeywordExtractionItems(

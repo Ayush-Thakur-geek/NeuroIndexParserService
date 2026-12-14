@@ -8,6 +8,7 @@ import lombok.*;
 @NoArgsConstructor
 @Builder
 public class LuceneKeywordExtractDTO {
+    private java.util.UUID graphRunId;
     private Long userId;
     private Long llmId;
     private Long affiliatedEmailId;
