@@ -40,6 +40,10 @@ public interface SemanticEdgeRepo extends JpaRepository<SemanticEdge, Long> {
         Integer getTargetFragmentCount();
 
         Long getCooccurrenceCount();
+
+        Integer getSharedKeywordCount();
+
+        Float getOverlapScore();
     }
 
 
@@ -56,13 +60,15 @@ public interface SemanticEdgeRepo extends JpaRepository<SemanticEdge, Long> {
             target.id AS targetNodeId,
             source.fragmentCount AS sourceFragmentCount,
             target.fragmentCount AS targetFragmentCount,
-            edge.cooccurrenceCount AS cooccurrenceCount
+            edge.cooccurrenceCount AS cooccurrenceCount,
+            edge.sharedKeywordCount AS sharedKeywordCount,
+            edge.overlapScore AS overlapScore
         FROM SemanticEdge edge
         JOIN edge.sourceNode source
         JOIN edge.targetNode target
         WHERE source.userId = :userId
           AND target.userId = :userId
-          AND edge.cooccurrenceCount > 0
+          AND (edge.cooccurrenceCount > 0 OR (edge.sharedKeywordCount > 0 AND edge.overlapScore > 0))
           AND (
               source.id IN :nodeIds
               OR target.id IN :nodeIds
@@ -85,7 +91,7 @@ public interface SemanticEdgeRepo extends JpaRepository<SemanticEdge, Long> {
         JOIN FETCH edge.targetNode target
         WHERE source.userId = :userId
           AND target.userId = :userId
-          AND edge.cooccurrenceCount > 0
+          AND (edge.cooccurrenceCount > 0 OR (edge.sharedKeywordCount > 0 AND edge.overlapScore > 0))
           AND (
               source.id IN :nodeIds
               OR target.id IN :nodeIds

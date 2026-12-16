@@ -54,7 +54,7 @@ public class SearchServiceImpl implements SearchService {
     private final SemanticEdgeRepo semanticEdgeRepo;
     private static final int DEPTH = 3;
     private static final int MAX_GRAPH_NODES = 1_000;
-    private static final int MAX_DIRECT_NEIGHBORS = 3;
+    private static final int MAX_NEIGHBORS = 3;
     private final PlatformTransactionManager transactionManager;
     private static final int RRF_K = 60;
 
@@ -83,13 +83,11 @@ public class SearchServiceImpl implements SearchService {
         long started = System.nanoTime();
 
         List<LexicalHit> luceneResults;
+        List<String> queryTerms;
 
         try {
-            luceneResults = searchLucene(
-                    userId,
-                    query.trim(),
-                    50
-            );
+            queryTerms = analyzeQuery(query.trim());
+            luceneResults = searchTokens(userId, queryTerms, 50);
         } catch (IOException exception) {
             log.error(
                     "Lucene search failed for userId={}",
@@ -145,6 +143,7 @@ public class SearchServiceImpl implements SearchService {
                                                     : graphTraversal(
                                                     userId,
                                                     graphSeeds,
+                                                    Set.copyOf(queryTerms),
                                                     totalFragments
                                             );
 
@@ -395,6 +394,7 @@ public class SearchServiceImpl implements SearchService {
     private List<GraphHit> graphTraversal(
             Long userId,
             List<LexicalHit> graphSeeds,
+            Set<String> queryTerms,
             long totalFragments
     ) {
         TransactionTemplate transaction =
@@ -468,6 +468,7 @@ public class SearchServiceImpl implements SearchService {
                     userId,
                     roots.values(),
                     seedNodeScores,
+                    queryTerms,
                     totalFragments
             );
         });
@@ -479,6 +480,7 @@ public class SearchServiceImpl implements SearchService {
             Long userId,
             Collection<SemanticNode> roots,
             Map<Long, Double> seedNodeScores,
+            Set<String> queryTerms,
             long totalFragments
     ) {
         Map<Long, ScoredNode> frontier = new LinkedHashMap<>();
@@ -537,6 +539,7 @@ public class SearchServiceImpl implements SearchService {
                     userId,
                     frontier.keySet(),
                     edgeCache,
+                    queryTerms,
                     totalFragments
             );
 
@@ -556,47 +559,8 @@ public class SearchServiceImpl implements SearchService {
                 for (ScoredEdge scoredEdge : edges) {
                     checkGraphInterrupted();
 
-                    SemanticEdge edge = scoredEdge.edge();
-
-                    SemanticNode neighbor;
-
-                    if (Objects.equals(
-                            edge.getSourceNode().getId(),
-                            node.getId()
-                    )) {
-                        neighbor = edge.getTargetNode();
-
-                    } else if (Objects.equals(
-                            edge.getTargetNode().getId(),
-                            node.getId()
-                    )) {
-                        neighbor = edge.getSourceNode();
-
-                    } else {
-                        log.warn(
-                                "Skipping non-incident edge: edgeId={}, nodeId={}",
-                                edge.getId(),
-                                node.getId()
-                        );
-
-                        continue;
-                    }
-
-                    if (!Objects.equals(
-                            neighbor.getUserId(),
-                            userId
-                    )) {
-                        log.warn(
-                                "Skipping cross-user neighbor: userId={}, nodeId={}",
-                                userId,
-                                neighbor.getId()
-                        );
-
-                        continue;
-                    }
-
-                    double nextScore =
-                            current.score() * scoredEdge.npmi();
+                    SemanticNode neighbor = scoredEdge.neighbor();
+                    double nextScore = current.score() * scoredEdge.weight();
 
                     if (!Double.isFinite(nextScore)
                             || nextScore <= 0) {
@@ -604,6 +568,11 @@ public class SearchServiceImpl implements SearchService {
                     }
 
                     Long neighborId = neighbor.getId();
+                    // A full-overlap link can have weight 1 in both directions.
+                    // An earlier or same-depth path with equal/higher score dominates.
+                    if (nextScore <= bestNodeScores.getOrDefault(neighborId, 0.0)) {
+                        continue;
+                    }
 
                     if (!bestNodeScores.containsKey(neighborId)
                             && bestNodeScores.size() >= MAX_GRAPH_NODES) {
@@ -611,22 +580,8 @@ public class SearchServiceImpl implements SearchService {
                         continue;
                     }
 
-                    bestNodeScores.merge(
-                            neighborId,
-                            nextScore,
-                            Math::max
-                    );
-
-                    ScoredNode previous =
-                            nextFrontier.get(neighborId);
-
-                    if (previous == null
-                            || nextScore > previous.score()) {
-                        nextFrontier.put(
-                                neighborId,
-                                new ScoredNode(neighbor, nextScore)
-                        );
-                    }
+                    bestNodeScores.put(neighborId, nextScore);
+                    nextFrontier.put(neighborId, new ScoredNode(neighbor, nextScore));
                 }
             }
 
@@ -718,42 +673,20 @@ public class SearchServiceImpl implements SearchService {
         }
     }
 
-    private List<ScoredEdge> getEdges(
-            SemanticNode node,
-            long totalFragments
-    ) {
-        List<SemanticEdge> connectedEdges =
-                semanticEdgeRepo.findAllConnectedToNode(node.getId());
-
-        List<ScoredEdge> scoredEdges = new ArrayList<>();
-
-        for (SemanticEdge edge : connectedEdges) {
-            checkGraphInterrupted();
-
-            if (edge.getCooccurrenceCount() <= 0) {
-                continue;
-            }
-
-            Double npmi = npmiCalculation(edge, totalFragments);
-
-            if (npmi == null || npmi <= 0.0) {
-                continue;
-            }
-
-            scoredEdges.add(new ScoredEdge(edge, npmi));
+    // One stored edge can carry both signals. They can be correlated, so use
+    // the strongest positive evidence once, with no preference for either type.
+    static double edgeWeight(SemanticEdge edge, long totalFragments) {
+        Float overlap = edge.getOverlapScore();
+        double indirect = edge.getSharedKeywordCount() > 0 && overlap != null
+                && overlap > 0 && overlap <= 1 ? overlap : 0.0;
+        if (edge.getCooccurrenceCount() == 0) {
+            return indirect;
         }
-
-        return scoredEdges.stream()
-                .sorted(
-                        Comparator.comparingDouble(ScoredEdge::npmi)
-                                .reversed()
-                                .thenComparing(scored -> scored.edge().getId())
-                )
-                .limit(MAX_DIRECT_NEIGHBORS)
-                .toList();
+        Double npmi = npmiCalculation(edge, totalFragments);
+        return npmi == null ? indirect : Math.max(indirect, npmi);
     }
 
-    private Double npmiCalculation(
+    private static Double npmiCalculation(
             SemanticEdge edge,
             long totalFragments
     ) {
@@ -800,11 +733,6 @@ public class SearchServiceImpl implements SearchService {
             );
         }
 
-        if (countAB == 0) {
-            // No observed direct association; score indirect evidence separately.
-            return null;
-        }
-
         if (countAB == totalFragments) {
             // P(A,B)=1 makes the normalization denominator zero.
             return null;
@@ -843,8 +771,10 @@ public class SearchServiceImpl implements SearchService {
             );
         }
 
-        List<String> tokens = analyzeQuery(queryText);
+        return searchTokens(userId, analyzeQuery(queryText), limit);
+    }
 
+    private List<LexicalHit> searchTokens(Long userId, List<String> tokens, int limit) throws IOException {
         if (tokens.isEmpty()) {
             return List.of();
         }
@@ -1070,6 +1000,7 @@ public class SearchServiceImpl implements SearchService {
             Long userId,
             Collection<Long> frontierNodeIds,
             Map<Long, List<ScoredEdge>> edgeCache,
+            Set<String> queryTerms,
             long totalFragments
     ) {
         Set<Long> missingNodeIds = frontierNodeIds.stream()
@@ -1098,35 +1029,19 @@ public class SearchServiceImpl implements SearchService {
             for (SemanticEdge edge : edges) {
                 checkGraphInterrupted();
 
-                Double npmi = npmiCalculation(
-                        edge,
-                        totalFragments
-                );
-
-                if (npmi == null || npmi <= 0) {
+                SemanticNode source = edge.getSourceNode();
+                SemanticNode target = edge.getTargetNode();
+                if (!userId.equals(source.getUserId()) || !userId.equals(target.getUserId())) {
                     continue;
                 }
-
-                ScoredEdge scoredEdge = new ScoredEdge(
-                        edge,
-                        npmi
-                );
-
-                Long sourceId = edge.getSourceNode().getId();
-                Long targetId = edge.getTargetNode().getId();
-
-                if (requested.contains(sourceId)) {
-                    retainTopEdge(
-                            loaded.get(sourceId),
-                            scoredEdge
-                    );
+                double weight = edgeWeight(edge, totalFragments);
+                if (weight <= 0) continue;
+                if (requested.contains(source.getId())) {
+                    retainTopEdge(loaded.get(source.getId()), target, weight, queryTerms);
                 }
 
-                if (requested.contains(targetId)) {
-                    retainTopEdge(
-                            loaded.get(targetId),
-                            scoredEdge
-                    );
+                if (requested.contains(target.getId())) {
+                    retainTopEdge(loaded.get(target.getId()), source, weight, queryTerms);
                 }
             }
 
@@ -1149,19 +1064,25 @@ public class SearchServiceImpl implements SearchService {
 
     private void retainTopEdge(
             List<ScoredEdge> edges,
-            ScoredEdge candidate
+            SemanticNode neighbor,
+            double weight,
+            Set<String> queryTerms
     ) {
-        edges.add(candidate);
+        // Many short phrases have identical Jaccard scores. Prefer the label
+        // matching more query terms before falling back to a stable node ID.
+        String label = neighbor.getLabel();
+        long matches = label == null ? 0 : Arrays.stream(label.split(" "))
+                .filter(queryTerms::contains).distinct().count();
+        edges.add(new ScoredEdge(neighbor, weight, matches));
 
         edges.sort(
-                Comparator.comparingDouble(ScoredEdge::npmi)
+                Comparator.comparingDouble(ScoredEdge::weight)
                         .reversed()
-                        .thenComparing(
-                                scored -> scored.edge().getId()
-                        )
+                        .thenComparing(Comparator.comparingLong(ScoredEdge::queryMatches).reversed())
+                        .thenComparing(scored -> scored.neighbor().getId())
         );
 
-        if (edges.size() > MAX_DIRECT_NEIGHBORS) {
+        if (edges.size() > MAX_NEIGHBORS) {
             edges.remove(edges.size() - 1);
         }
     }
@@ -1232,8 +1153,9 @@ public class SearchServiceImpl implements SearchService {
     ) {}
 
     private record ScoredEdge(
-            SemanticEdge edge,
-            double npmi
+            SemanticNode neighbor,
+            double weight,
+            long queryMatches
     ) {}
 
     public record GraphHit(
